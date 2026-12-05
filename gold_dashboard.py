@@ -8,9 +8,10 @@ from sklearn.linear_model import RidgeCV
 from sklearn.ensemble import HistGradientBoostingRegressor
 
 GOLD = "GC=F"
-# أضف أي مؤشر من Yahoo هنا، ثم تأكد من جدول الدقة أنه حسّن النتيجة فعلاً
-FEATS = ["SI=F","PL=F","HG=F","CL=F","EURUSD=X","JPY=X","GBPUSD=X","AUDUSD=X",
-         "CHF=X","CNY=X","DX-Y.NYB","BTC-USD","ES=F","NQ=F","ZN=F","ZB=F"]
+# المدخلات: أسواق تصل أسعارها من Yahoo أسرع من عقود الذهب (العملات والبيتكوين).
+# العقود الآجلة الأخرى (الفضة، الأسهم، السندات) متأخرة مثل الذهب تقريباً،
+# وإدخالها يجعل دقة الاختبار أعلى من الواقع.
+FEATS = ["EURUSD=X","JPY=X","GBPUSD=X","AUDUSD=X","CHF=X","CNY=X","BTC-USD"]
 OUT = pathlib.Path(__file__).with_name("site") / "index.html"
 
 def real_data():
