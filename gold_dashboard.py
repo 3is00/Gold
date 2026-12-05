@@ -1,0 +1,281 @@
+"""لوحة تقدير سعر الذهب الآن + نطاق متوقع لأي تاريخ.
+التشغيل:   pip install yfinance pandas numpy scikit-learn
+           python gold_dashboard.py          (بيانات حقيقية، يتحدث كل دقيقة)
+"""
+import sys, time, json, webbrowser, pathlib
+import numpy as np, pandas as pd
+from sklearn.linear_model import RidgeCV
+from sklearn.ensemble import HistGradientBoostingRegressor
+
+GOLD = "GC=F"
+# أضف أي مؤشر من Yahoo هنا، ثم تأكد من جدول الدقة أنه حسّن النتيجة فعلاً
+FEATS = ["SI=F","PL=F","HG=F","CL=F","EURUSD=X","JPY=X","GBPUSD=X","AUDUSD=X",
+         "CHF=X","CNY=X","DX-Y.NYB","BTC-USD","ES=F","NQ=F","ZN=F","ZB=F"]
+OUT = pathlib.Path(__file__).with_name("site") / "index.html"
+
+def real_data():
+    import yfinance as yf
+    raw = yf.download([GOLD]+FEATS, period="60d", interval="5m", progress=False, auto_adjust=False)["Close"]
+    raw.index = raw.index.tz_convert("UTC")
+    # حذف الشمعة غير المكتملة
+    raw = raw[raw.index + pd.Timedelta("5min") <= pd.Timestamp.now(tz="UTC")]
+    daily = yf.download(GOLD, period="10y", interval="1d", progress=False, auto_adjust=False)["Close"]
+    return raw, daily.squeeze().dropna()
+
+def build(px, h):
+    """الهدف: تغير الذهب خلال آخر h شمعة، والمدخلات: تغير باقي الأسواق في نفس الفترة"""
+    lp = np.log(px.ffill(limit=3))
+    X = lp[[c for c in FEATS if c in lp]].diff(h).fillna(0)
+    X = X.join(lp[X.columns].diff(1).fillna(0).add_suffix("_last"))
+    X["gold_prev"] = lp[GOLD].diff(3).shift(h).fillna(0)
+    y = lp[GOLD].diff(h)
+    # نستخدم فقط اللحظات التي للذهب فيها سعر حقيقي في طرفي الفترة
+    ok = px[GOLD].notna() & px[GOLD].shift(h).notna() & y.notna()
+    return X, y, ok
+
+def ridge(X, y):
+    s = X.std().replace(0, 1); sy = y.std()
+    m = RidgeCV(alphas=np.logspace(-2, 3, 20)).fit(X/s, y/sy)
+    return lambda Z: m.predict(Z/s)*sy
+
+def boost(X, y):
+    sy = y.std()
+    m = HistGradientBoostingRegressor(loss="absolute_error", max_depth=3, learning_rate=.04,
+                                      max_iter=200, min_samples_leaf=80, random_state=0).fit(X, y/sy)
+    return lambda Z: m.predict(Z)*sy
+
+def mix(X, y):
+    a, b = ridge(X, y), boost(X, y)
+    return lambda Z: (a(Z)+b(Z))/2
+
+MODELS = {"Ridge": ridge, "Boosting": boost, "Ensemble": mix}
+
+def volatility(y, h):
+    """تقلب الذهب الأخير (من الماضي فقط) لتوسيع النطاق أو تضييقه"""
+    v = y.shift(h).rolling(96, min_periods=10).std()
+    return v.fillna(y.expanding().std().shift(h)).bfill().clip(lower=1e-5)
+
+def walk_forward(X, y, v, h):
+    """أول 3 فترات لاختيار النموذج وضبط النطاق، وآخر 3 للتقييم فقط"""
+    n = len(y); cut = np.linspace(int(n*.4), n, 7).astype(int)
+    P = {k: [] for k in MODELS}
+    for a, b in zip(cut[:-1], cut[1:]):
+        for k, f in MODELS.items():
+            P[k].append(f(X.iloc[:a-h], y.iloc[:a-h])(X.iloc[a:b]))
+    sel, test = slice(cut[0], cut[3]), slice(cut[3], n)
+    ys, yt = y.iloc[sel].values, y.iloc[test].values
+    # الوزن w يسحب التوقع نحو "لا تغيير" إذا كان النموذج ضعيفاً
+    name, w = min(((k, w) for k in MODELS for w in (0, .25, .5, .75, 1)),
+                  key=lambda c: np.abs(ys - c[1]*np.concatenate(P[c[0]][:3])).mean())
+    ps = w*np.concatenate(P[name][:3]); p = w*np.concatenate(P[name][3:])
+    lo, hi = np.quantile((ys-ps)/v.iloc[sel].values, [.1, .9])
+    z = (yt-p)/v.iloc[test].values
+    nz = yt != 0; up = (yt[nz] > 0).mean()
+    st = dict(n=len(yt), acc=float(((p > 0) == (yt > 0))[nz].mean()), major=float(max(up, 1-up)),
+              skill=float(1-np.abs(yt-p).mean()/np.abs(yt).mean()),
+              cover=float(((z >= lo) & (z <= hi)).mean()), model=name, w=w)
+    return st, lo, hi
+
+def svg(a, b, lo, hi):
+    W, H = 900, 360
+    a = a[a.index >= b.index[0]]
+    v = pd.concat([a, b, lo, hi]).dropna(); pad = (v.max()-v.min())*.08+1e-9; mn, mx = v.min()-pad, v.max()+pad
+    t0, t1 = b.index[0], b.index[-1]
+    X = lambda t: 62+(t-t0)/(t1-t0)*(W-80)
+    Y = lambda y: 14+(mx-y)/(mx-mn)*(H-50)
+    def curve(s):  # منحنى ناعم يمر بكل النقاط بدون مبالغة
+        q = [(X(t), Y(y)) for t, y in s.dropna().items()]
+        d = f"M{q[0][0]:.1f},{q[0][1]:.1f}"
+        for (x0, y0), (x1, y1) in zip(q, q[1:]):
+            c = (x0+x1)/2; d += f" C{c:.1f},{y0:.1f} {c:.1f},{y1:.1f} {x1:.1f},{y1:.1f}"
+        return d
+    back = curve(lo.iloc[::-1])
+    area = curve(b)+f" L{X(t1):.1f},{H-36} L{X(t0):.1f},{H-36}Z"
+    band = curve(hi)+" L"+back[1:]+"Z"
+    grid = "".join(f'<line x1="62" x2="{W-18}" y1="{Y(y):.0f}" y2="{Y(y):.0f}" stroke="#ffffff14" stroke-dasharray="3 5"/><text x="4" y="{Y(y)+4:.0f}">{y:,.0f}</text>' for y in np.linspace(mn+pad, mx-pad, 4))
+    times = "".join(f'<text text-anchor="middle" x="{X(t):.0f}" y="{H-8}">{t.tz_convert("Africa/Cairo"):%H:%M}</text>' for t in (t0+(t1-t0)*k/4 for k in range(5)))
+    times = times.replace('text-anchor="middle" x="62"', 'text-anchor="start" x="62"').replace(f'text-anchor="middle" x="{W-18}"', f'text-anchor="end" x="{W-18}"')
+    ex, ey = X(t1), Y(b.iloc[-1])
+    pts = json.dumps([[round(X(t),1), round(Y(y),1), f"{t.tz_convert('Africa/Cairo'):%H:%M}", round(float(y),1),
+                       round(float(a[t]),1) if t in a.index else None] for t, y in b.items()])
+    return (f'<div id="tip">👆 مرّر على المنحنى عشان تشوف السعر في أي وقت</div><svg id="ch" data-p=\'{pts}\' viewBox="0 0 {W} {H}" direction="ltr"><defs><linearGradient id="gf" x1="0" y1="0" x2="0" y2="1">'
+            '<stop offset="0" stop-color="#fbbf24" stop-opacity=".45"/><stop offset="1" stop-color="#fbbf24" stop-opacity="0"/></linearGradient></defs>'
+            f'{grid}{times}<path class="fade" d="{area}" fill="url(#gf)"/><path class="fade" d="{band}" fill="#38bdf826"/>'
+            f'<path class="draw" pathLength="1" d="{curve(a)}" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round"/>'
+            f'<path class="draw glow" pathLength="1" d="{curve(b)}" fill="none" stroke="#fbbf24" stroke-width="3.5" stroke-linecap="round"/>'
+            f'<circle class="pulse" cx="{ex:.1f}" cy="{ey:.1f}" r="6" fill="#fbbf24"/><circle cx="{ex:.1f}" cy="{ey:.1f}" r="5" fill="#fde68a"/><line id="vl" y1="14" y2="{H-36}" stroke="#fff8" opacity="0"/><circle id="vd" r="6" fill="#fff" opacity="0"/></svg>')
+
+LOG = pathlib.Path(__file__).with_name("forecast_log.json")
+BAR = pd.Timedelta("5min"); HOUR = pd.Timedelta("1h")
+
+def track(gold, price_now, sig, tradable):
+    """يسجل توقع كل ساعة قبلها بحوالي ساعة، ثم يقارنه بالسعر الذي حدث فعلاً"""
+    now = pd.Timestamp.now(tz="UTC")
+    log = json.loads(LOG.read_text()) if LOG.exists() else {}
+    target = (now+pd.Timedelta("30min")).ceil("h"); mins = (target-now).total_seconds()/60
+    if tradable and target.isoformat() not in log:
+        w = 1.2816*sig*mins**.5
+        log[target.isoformat()] = dict(pred=price_now, lo=price_now*np.exp(-w), hi=price_now*np.exp(w))
+    for key, r in log.items():
+        bar = pd.Timestamp(key)-BAR
+        if "real" not in r and bar in gold.index: r["real"] = float(gold[bar])
+    LOG.write_text(json.dumps(log))
+    done = [(pd.Timestamp(k), r) for k, r in sorted(log.items(), reverse=True) if "real" in r]
+    if not done:
+        return ("<div class='c'><h3>📋 التوقع مقابل الحقيقة</h3>لسه مفيش نتائج. سيب البرنامج شغال والسوق مفتوح، "
+                "وأول مقارنة هتظهر بعد ساعة إلى ساعتين.</div>")
+    errs = [abs(r["pred"]-r["real"]) for _, r in done]
+    hits = sum(r["lo"] <= r["real"] <= r["hi"] for _, r in done)
+    rows = ""
+    for t, r in done[:12]:
+        e = r["pred"]-r["real"]; inside = r["lo"] <= r["real"] <= r["hi"]
+        rows += (f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{r['pred']:,.1f}</td>"
+                 f"<td>{r['real']:,.1f}</td><td>{abs(e):,.1f}$ {'أعلى' if e>0 else 'أقل'}</td>"
+                 f"<td>{100*(1-abs(e)/r['real']):.2f}%</td><td>{'✅' if inside else '❌'}</td></tr>")
+    return (f"<div class='c'><h3>📋 التوقع مقابل الحقيقة</h3>"
+            f"<p>متوسط الفرق: <strong>{np.mean(errs):,.1f}$</strong> — داخل المدى: <strong>{hits} من {len(done)}</strong></p>"
+            "<div class='x'><table><tr><th>الساعة (القاهرة)</th><th>توقعنا</th><th>اللي حصل</th><th>الفرق (توقعنا)</th>"
+            f"<th>القرب</th><th>داخل المدى؟</th></tr>{rows}</table></div>"
+            "<small>التوقع مسجل قبل الساعة بنصف ساعة إلى ساعة ونصف. نسبة القرب بتطلع عالية دايماً لأن الذهب حركته صغيرة مقارنة بسعره، "
+            "فاحكم بالفرق بالدولار.</small></div>")
+
+def run():
+    px, daily = real_data()
+    gold = px[GOLD].dropna()
+    gold = gold.iloc[:-1]; px.loc[px.index > gold.index[-1], GOLD] = np.nan
+    gap = int((px.index > gold.index[-1]).sum()); h = min(max(gap, 1), 6)
+    X, y, ok = build(px, h)
+    v = volatility(y.where(ok).fillna(0), h)
+    stats, lo, hi = walk_forward(X[ok], y[ok], v[ok], h)
+    model = MODELS[stats["model"]](X[ok], y[ok])
+    f = lambda Z: stats["w"]*model(Z)
+    base = px[GOLD].ffill().shift(h)
+    if gap: base.loc[base.index > gold.index[-1]] = gold.iloc[-1]
+    pred = pd.Series(f(X), index=X.index)
+    est = (base*np.exp(pred)).iloc[-36:].dropna()
+    lower, upper = est*np.exp(lo*v[est.index]), est*np.exp(hi*v[est.index])
+    stale = gap == 0 or gap > 6 or (pd.Timestamp.now(tz="UTC")-px.index[-1] > pd.Timedelta("30min"))
+    useful = stats["skill"] > 0 and stats["acc"] > stats["major"] and not stale
+    verdict = ("النموذج تفوق على التخمين في الاختبار التاريخي" if useful else
+               "تحذير: لا توجد أفضلية مثبتة الآن (السوق مغلق/البيانات قديمة/النموذج لا يتفوق على التخمين)")
+    # نطاق التاريخ: توزيع تحركات الذهب التاريخية، بدون ادعاء معرفة الاتجاه
+    ld = np.log(daily.values[-1260:])
+    q = [[float(np.exp(v)) for v in np.quantile(ld[k:]-ld[:-k], [.1,.5,.9]) ] for k in range(1, 253)]
+    q = [[a/m, 1, b/m] for a, m, b in q]   # توسيط النطاق حول السعر الحالي
+    price = float(gold.iloc[-1])
+    diff = est.iloc[-1]-price
+    now = float(est.iloc[-1])
+    def table(title, series, steps):
+        lg = np.log(np.asarray(series, float)); rows = ""
+        for label, k in steps:
+            m = lg[k:]-lg[:-k]; a, mid, b = np.quantile(m, [.1, .5, .9])
+            rows += (f"<tr><td>{label}</td><td class='gold'>{now:,.0f}</td>"
+                     f"<td>{now*np.exp(a-mid):,.0f}</td><td>{now*np.exp(b-mid):,.0f}</td></tr>")
+        return (f"<div class='c'><h3>{title}</h3><table><tr><th>بعد</th><th>السعر المرجّح</th>"
+                f"<th>أدنى محتمل</th><th>أعلى محتمل</th></tr>{rows}</table></div>")
+    # كل ساعة تداول = 12 شمعة من فئة 5 دقائق
+    hours = table("جدول الساعات (ساعات تداول)", gold, [(n, h_*12) for n, h_ in
+            [("ساعة",1),("ساعتين",2),("3 ساعات",3),("4 ساعات",4),("6 ساعات",6),("10 ساعات",10),("12 ساعة",12)]])
+    days = table("جدول الأيام (أيام تداول)", daily.values[-1260:],
+            [("يوم",1),("يومين",2),("3 أيام",3),("أسبوع",5),("أسبوعين",10),("شهر",21),("3 شهور",63),("6 شهور",126),("سنة",252)])
+    sig = float(np.diff(np.log(gold.values))[-576:].std()/np.sqrt(5))  # تقلب الدقيقة الواحدة
+    clock = ("<div class='c'><h3>⏰ الساعات الجاية</h3><p id='clk'></p><div id='live' class='hrs'></div>"
+             "<small>الخط تحت كل ساعة هو اتساع المدى: كل ما الساعة أبعد، التأكد أقل.</small></div>")
+    clock += f"""<script>
+(()=>{{const P={now},S={sig};
+const f=(t,o)=>new Date(t).toLocaleString("ar-EG-u-nu-latn",{{timeZone:"Africa/Cairo",...o}});
+const ny=new Intl.DateTimeFormat("en-US",{{timeZone:"America/New_York",weekday:"short",hour:"numeric",hourCycle:"h23"}});
+// سوق عقود الذهب: مغلق من الجمعة 5م إلى الأحد 6م، وساعة يومياً من 5م (نيويورك)
+const open=t=>{{const o=Object.fromEntries(ny.formatToParts(t).map(x=>[x.type,x.value])),d=o.weekday,h=+o.hour;
+return !(d=="Sat"||(d=="Fri"&&h>=17)||(d=="Sun"&&h<18)||h==17)}};
+function tick(){{const n=Date.now();let rows="",t=(Math.floor(n/36e5)+1)*36e5;
+document.getElementById("clk").textContent="الآن: "+f(n,{{weekday:"long",hour:"numeric",minute:"2-digit",second:"2-digit"}})+(open(n)?" — السوق مفتوح":" — السوق مغلق");
+for(let i=0;i<6;i++,t+=36e5){{let m=0;for(let u=n;u<t;u+=6e4)if(open(u))m+=Math.min(1,(t-u)/6e4);
+const w=1.2816*S*Math.sqrt(m),sec=Math.floor((t-n)/1000),left=Math.floor(sec/3600)+":"+String(Math.floor(sec/60)%60).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");
+const lo=(P*Math.exp(-w)).toFixed(0),hi=(P*Math.exp(w)).toFixed(0),W=Math.min(100,w/(1.2816*S*Math.sqrt(360))*100);
+rows+=`<div class="h ${{open(t-1)?"":"off"}}"><span>${{f(t,{{hour:"numeric",minute:"2-digit"}})}}</span>`+(open(t-1)?`<strong>${{P.toFixed(1)}}</strong><small>من ${{lo}} إلى ${{hi}}</small><i><u style="width:${{W}}%"></u></i>`:`<strong>😴</strong><small>السوق مغلق</small>`)+`<small dir="ltr">⏳ ${{left}}</small></div>`}}
+document.getElementById("live").innerHTML=rows;
+let x=(Math.floor(n/36e5)+1)*36e5,k=0;while(!open(x-1)&&k++<100)x+=36e5;
+const soon=x-n<=12*36e5&&open(n);let m=0;for(let u=n;u<x;u+=6e4)if(open(u))m+=Math.min(1,(x-u)/6e4);const w=1.2816*S*Math.sqrt(m);
+document.getElementById("htitle").textContent=soon?"🎯 توقعنا لسعر الأونصة الساعة "+f(x,{{hour:"numeric",minute:"2-digit"}}):"😴 السوق مقفول دلوقتي — آخر تقدير للسعر";
+document.getElementById("prog").style.width=(soon?(n%36e5)/36e4:0)+"%";
+document.getElementById("hprice").textContent=P.toFixed(1)+" $";
+document.getElementById("hrange").textContent=soon?"غالباً (8 من 10) هيكون بين "+(P*Math.exp(-w)).toFixed(1)+" و "+(P*Math.exp(w)).toFixed(1):"التوقعات بالساعة ترجع مع فتح السوق"}}
+tick();setInterval(tick,1000)}})();
+</script>"""
+    record = track(gold, now, sig, not stale)
+    hero = f"<div class='c hero'><small>آخر تحديث للبيانات: {pd.Timestamp.now(tz='Africa/Cairo'):%d/%m %H:%M} بتوقيت القاهرة — تجربة تعليمية وليست نصيحة استثمارية</small><div id='htitle'>...</div><b id='hprice' class='gold'></b><div id='hrange'></div><div class='bar'><u id='prog'></u></div><small>الشريط بيتملي كل ما الساعة تقرّب</small></div>"
+    tables = clock + hours + days + "<div class='c warn'>السعر المرجّح ثابت عمداً: لا يوجد اتجاه مثبت للمستقبل. المفيد هو المدى، وهو يتسع كلما بعدت المدة (احتمال تقريبي 80%).</div>"
+    good = "ok" if useful else "warn"
+    html = f"""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة الذهب</title>
+<style>
+*{{box-sizing:border-box}}html{{background:#0b1026}}body{{margin:0;min-height:100vh;font-family:Cairo,"Segoe UI",Tahoma,Arial;color:#f8fafc;background:linear-gradient(135deg,#0b1026,#241246 50%,#06302f);padding:20px}}
+body:before,body:after{{content:"";position:fixed;width:420px;height:420px;border-radius:50%;filter:blur(90px);opacity:.45;z-index:-1;animation:m 14s ease-in-out infinite alternate}}
+body:before{{background:#f59e0b;top:-120px;right:-80px}}body:after{{background:#06b6d4;bottom:-140px;left:-100px;animation-delay:-7s}}
+@keyframes m{{to{{transform:translate(60px,50px) scale(1.15)}}}}@media(prefers-reduced-motion:reduce){{body:before,body:after{{animation:none}}}}
+main{{max-width:980px;margin:auto}}h1{{font-size:1.7em;background:linear-gradient(90deg,#fde68a,#f59e0b);-webkit-background-clip:text;color:transparent}}
+.c{{background:#ffffff12;border:1px solid #ffffff2e;border-radius:22px;padding:18px;margin:14px 0;backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);box-shadow:0 10px 36px #0006,inset 0 1px 0 #ffffff30}}
+.g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}}.g .c{{margin:0}}
+b{{display:block;font-size:2em;margin:6px 0;direction:ltr;text-align:right}}.gold{{color:#fcd34d}}small{{color:#cbd5e1}}
+.ok{{border-color:#34d399aa}}.warn{{border-color:#fb923caa;background:#fb923c1f}}
+svg{{width:100%}}text{{font-size:11px;fill:#cbd5e1}}h3{{margin-top:0}}.hero{{text-align:center;font-size:1.15em;border-color:#fcd34d88}}.hero b{{font-size:3.2em;text-align:center}}summary{{cursor:pointer}}.x{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;text-align:center}}td,th{{padding:10px 4px;border-bottom:1px solid #ffffff1c}}th{{color:#cbd5e1;font-weight:normal}}td.gold{{font-weight:bold}}
+input{{padding:12px;font-size:1em;border-radius:12px;border:1px solid #ffffff40;background:#ffffff18;color:#fff;color-scheme:dark}}
+.c{{transition:transform .35s,box-shadow .35s,border-color .35s}}.c:hover{{transform:translateY(-3px);border-color:#fde68a66;box-shadow:0 18px 44px #0008,inset 0 1px 0 #ffffff40}}
+.draw{{stroke-dasharray:1;animation:draw 1.8s ease-out both}}@keyframes draw{{from{{stroke-dashoffset:1}}to{{stroke-dashoffset:0}}}}
+.glow{{filter:drop-shadow(0 0 6px #f59e0baa)}}.fade{{animation:fade 2s both}}@keyframes fade{{from{{opacity:0}}}}
+.pulse{{transform-box:fill-box;transform-origin:center;animation:p 1.6s ease-out infinite}}@keyframes p{{from{{opacity:.8}}to{{opacity:0;transform:scale(3.5)}}}}
+main>*{{animation:up .7s ease-out both}}main>:nth-child(3){{animation-delay:.08s}}main>:nth-child(4){{animation-delay:.16s}}main>:nth-child(5){{animation-delay:.24s}}@keyframes up{{from{{opacity:0;transform:translateY(18px)}}}}
+.hrs{{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}}
+.h{{display:flex;flex-direction:column;align-items:center;gap:4px;padding:14px 8px;border-radius:18px;background:#ffffff10;border:1px solid #ffffff24;transition:transform .4s cubic-bezier(.2,.8,.2,1),background .4s}}
+.h:hover{{transform:translateY(-5px) scale(1.03);background:#ffffff22}}.h strong{{font-size:1.5em;color:#fcd34d}}.off{{opacity:.55}}
+.h i,.bar{{display:block;width:100%;height:6px;border-radius:9px;background:#ffffff1c;overflow:hidden}}.bar{{margin:14px auto 4px;max-width:420px}}
+u{{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,#22d3ee,#fbbf24);transition:width 1s linear;text-decoration:none}}
+#tip{{text-align:center;min-height:2em;color:#fde68a}}#ch{{touch-action:pan-y;cursor:crosshair}}#vl,#vd{{transition:all .15s ease-out}}
+main{{transition:opacity .5s}}.c:hover{{transform:none!important}}
+@media(max-width:600px){{body{{padding:12px}}.x table{{font-size:.82em}}.x td:nth-child(5),.x th:nth-child(5){{display:none}}#ch text{{font-size:22px}}}}
+.seen *{{animation-duration:0s!important;animation-delay:0s!important}}.seen .pulse{{animation-duration:1.6s!important}}
+@media(prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
+</style><script>try{{if(sessionStorage.s)document.documentElement.className="seen";sessionStorage.s=1}}catch(x){{}}</script><main><h1>✨ لوحة الذهب</h1>
+{hero}
+<div class="c {good}">{verdict}</div>
+<div class="c"><h3>📈 المنحنى (آخر 3 ساعات)</h3>{svg(gold, est, lower, upper)}<small>⚪ السعر المنشور &nbsp; 🟡 تقديرنا &nbsp; 🔵 المدى المحتمل</small></div>
+{clock}
+{record}
+<details class="c"><summary>تفاصيل أكتر (الرسم والدقة وجداول المدى الطويل)</summary>
+<div class="g"><div class="c">آخر سعر منشور<b>{price:,.1f}</b><small dir="ltr">{gold.index[-1]:%Y-%m-%d %H:%M} UTC</small></div>
+<div class="c">التقدير الآن<b class="gold">{est.iloc[-1]:,.1f}</b><small>الفرق: <span dir="ltr">{diff:+.1f}</span></small></div>
+<div class="c">نطاق 80%<b style="font-size:1.4em">{lower.iloc[-1]:,.1f} – {upper.iloc[-1]:,.1f}</b><small>يتسع مع زيادة التقلب</small></div></div>
+<div class="g"><div class="c">صحة الاتجاه<b>{stats["acc"]:.1%}</b><small>تخمين الأغلبية: {stats["major"]:.1%}</small></div>
+<div class="c">تحسن الخطأ عن "لا تغيير"<b>{stats["skill"]:+.1%}</b><small>الموجب أفضل</small></div>
+<div class="c">إصابة نطاق 80%<b>{stats["cover"]:.1%}</b><small>المطلوب قريب من 80%</small></div>
+<div class="c">النموذج المختار<b>{stats["model"]}</b><small>وزنه {stats["w"]:.0%} — اختبارات: {stats["n"]}</small></div></div>
+{hours}{days}<div class='c warn'>السعر المرجّح ثابت لأن مفيش اتجاه مثبت للمستقبل؛ المفيد هو المدى.</div></details>
+<div class="c"><h3>نطاق محتمل لتاريخ</h3><input type="date" id="d"><p id="r"></p>
+<small>مدى تقلب تاريخي حول السعر الحالي، وليس توقعاً للاتجاه.</small></div></main>
+<script>const q={json.dumps(q)},p={price},s=new Date("{gold.index[-1]:%Y-%m-%d}");
+d.onchange=()=>{{let e=new Date(d.value),n=0,c=new Date(s);while(c<e&&n<=252){{c.setUTCDate(c.getUTCDate()+1);if(c.getUTCDay()%6)n++}}
+r.textContent=(n<1||n>252)?"اختر تاريخاً مستقبلياً خلال سنة":"باحتمال تقريبي 80%: من "+(p*q[n-1][0]).toFixed(0)+" إلى "+(p*q[n-1][2]).toFixed(0)}};const dt=document.querySelector("details");try{{dt.open=localStorage.o=="1";dt.ontoggle=()=>localStorage.o=dt.open?"1":"0"}}catch(x){{}}
+try{{d.value=localStorage.d||"";if(d.value)d.onchange()}}catch(x){{}}
+d.addEventListener("change",()=>{{try{{localStorage.d=d.value}}catch(x){{}}}})</script><script>
+const ch=document.getElementById("ch"),P2=JSON.parse(ch.dataset.p),vl=document.getElementById("vl"),vd=document.getElementById("vd"),tip=document.getElementById("tip");
+ch.onpointermove=ch.onpointerdown=e=>{{const r=ch.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*900;
+const q=P2.reduce((a,c)=>Math.abs(c[0]-x)<Math.abs(a[0]-x)?c:a);vl.setAttribute("x1",q[0]);vl.setAttribute("x2",q[0]);vd.setAttribute("cx",q[0]);vd.setAttribute("cy",q[1]);vl.style.opacity=vd.style.opacity=1;
+tip.textContent="الساعة "+q[2]+" — تقديرنا "+q[3]+(q[4]===null?" — السعر لسه مانزلش":" — المنشور "+q[4])}};
+setTimeout(()=>{{document.querySelector("main").style.opacity=.35;setTimeout(()=>location.reload(),500)}},60000);
+</script></html>"""
+    OUT.parent.mkdir(exist_ok=True)
+    OUT.write_text(html, encoding="utf-8")
+    print(verdict, stats)
+
+if __name__ == "__main__":
+    first = True
+    while True:
+        try:
+            run()
+            if first and "--once" not in sys.argv: webbrowser.open(OUT.resolve().as_uri()); first = False
+        except Exception as e:
+            print("خطأ:", repr(e))
+            if "--once" in sys.argv: raise
+        if "--once" in sys.argv: break
+        time.sleep(60)
