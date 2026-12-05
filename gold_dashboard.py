@@ -272,13 +272,18 @@ main{{max-width:980px;margin:auto}}h1{{font-size:1.7em;background:linear-gradien
 .g{{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}}.g .c{{margin:0}}
 b{{display:block;font-size:2em;margin:6px 0;direction:ltr;text-align:right}}.gold{{color:#fcd34d}}small{{color:#cbd5e1}}
 .ok{{border-color:#34d399aa}}.warn{{border-color:#fb923caa;background:#fb923c1f}}
-svg{{width:100%}}text{{font-size:11px;fill:#cbd5e1}}h3{{margin-top:0}}.hero{{text-align:center;font-size:1.15em;border-color:#fcd34d88}}.hero b{{font-size:3.2em;text-align:center}}summary{{cursor:pointer}}.x{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;text-align:center}}td,th{{padding:10px 4px;border-bottom:1px solid #ffffff1c}}th{{color:#cbd5e1;font-weight:normal}}td.gold{{font-weight:bold}}
+svg{{width:100%}}text{{font-size:11px;fill:#cbd5e1}}h3{{margin-top:0}}.hero>small{{display:block;margin-bottom:8px;font-size:.75em}}.hero{{text-align:center;font-size:1.15em;border-color:#fcd34d88}}.hero b{{font-size:3.2em;text-align:center}}summary{{cursor:pointer}}.x{{overflow-x:auto}}table{{width:100%;border-collapse:collapse;text-align:center}}td,th{{padding:10px 4px;border-bottom:1px solid #ffffff1c}}th{{color:#cbd5e1;font-weight:normal}}td.gold{{font-weight:bold}}
 input{{padding:12px;font-size:1em;border-radius:12px;border:1px solid #ffffff40;background:#ffffff18;color:#fff;color-scheme:dark}}
 .c{{transition:transform .35s,box-shadow .35s,border-color .35s}}.c:hover{{transform:translateY(-3px);border-color:#fde68a66;box-shadow:0 18px 44px #0008,inset 0 1px 0 #ffffff40}}
 .draw{{stroke-dasharray:1;animation:draw 1.8s ease-out both}}@keyframes draw{{from{{stroke-dashoffset:1}}to{{stroke-dashoffset:0}}}}
 .glow{{filter:drop-shadow(0 0 6px #f59e0baa)}}.fade{{animation:fade 2s both}}@keyframes fade{{from{{opacity:0}}}}
 .pulse{{transform-box:fill-box;transform-origin:center;animation:p 1.6s ease-out infinite}}@keyframes p{{from{{opacity:.8}}to{{opacity:0;transform:scale(3.5)}}}}
-main>*{{animation:up .7s ease-out both}}main>:nth-child(3){{animation-delay:.08s}}main>:nth-child(4){{animation-delay:.16s}}main>:nth-child(5){{animation-delay:.24s}}@keyframes up{{from{{opacity:0;transform:translateY(18px)}}}}
+@keyframes up{{from{{opacity:0;transform:translateY(18px)}}}}
+section{{display:none}}section.on{{display:block;animation:up .45s cubic-bezier(.2,.8,.2,1) both}}
+nav{{position:sticky;top:10px;z-index:9;display:flex;gap:6px;padding:7px;border-radius:20px;background:#17143aCC;border:1px solid #ffffff2e;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}}
+nav a{{flex:1;display:flex;justify-content:center;align-items:center;gap:6px;padding:10px 4px;border-radius:14px;color:#e2e8f0;text-decoration:none;transition:background .3s,color .3s}}
+nav a:hover{{background:#ffffff1c}}nav a.on{{background:linear-gradient(90deg,#fde68a,#f59e0b);color:#241246;font-weight:800}}
+@media(max-width:600px){{nav{{position:fixed;top:auto;bottom:10px;left:10px;right:10px}}nav a{{flex-direction:column;gap:0;font-size:.8em;padding:6px 2px}}main{{padding-bottom:90px}}}}
 .hrs{{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:12px}}
 .h{{display:flex;flex-direction:column;align-items:center;gap:4px;padding:14px 8px;border-radius:18px;background:#ffffff10;border:1px solid #ffffff24;transition:transform .4s cubic-bezier(.2,.8,.2,1),background .4s}}
 .h:hover{{transform:translateY(-5px) scale(1.03);background:#ffffff22}}.h strong{{font-size:1.5em;color:#fcd34d}}.off{{opacity:.55}}
@@ -290,25 +295,37 @@ main{{transition:opacity .5s}}.c:hover{{transform:none!important}}
 .seen *{{animation-duration:0s!important;animation-delay:0s!important}}.seen .pulse{{animation-duration:1.6s!important}}
 @media(prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
 </style><script>try{{if(sessionStorage.s)document.documentElement.className="seen";sessionStorage.s=1}}catch(x){{}}</script><main><h1>✨ لوحة الذهب</h1>
+<nav><a href="#home"><span>🏠</span>الرئيسية</a><a href="#next"><span>⏰</span>التوقعات</a><a href="#results"><span>📋</span>النتائج</a><a href="#accuracy"><span>🎯</span>الدقة</a></nav>
+<section id="p-home">
 {hero}
 <div class="c {good}">{verdict}</div>
 <div class="c"><h3>📈 المنحنى (آخر 3 ساعات)</h3>{svg(gold, est, lower, upper)}<small>⚪ السعر المنشور &nbsp; 🟡 تقديرنا &nbsp; 🔵 المدى المحتمل</small></div>
+</section>
+<section id="p-next">
 {clock}
+<div class="c"><h3>📅 اختار تاريخ</h3><input type="date" id="d"><p id="r"></p><small>مدى تقلب تاريخي حول السعر الحالي، وليس توقعاً للاتجاه.</small></div>
+{hours}{days}<div class='c warn'>السعر المرجّح ثابت لأن مفيش اتجاه مثبت للمستقبل؛ المفيد هو المدى.</div>
+</section>
+<section id="p-results">
 {record}
-<details class="c"><summary>تفاصيل أكتر (الرسم والدقة وجداول المدى الطويل)</summary>
+</section>
+<section id="p-accuracy">
 <div class="g"><div class="c">آخر سعر منشور<b>{price:,.1f}</b><small dir="ltr">{gold.index[-1]:%Y-%m-%d %H:%M} UTC</small></div>
 <div class="c">التقدير الآن<b class="gold">{est.iloc[-1]:,.1f}</b><small>الفرق: <span dir="ltr">{diff:+.1f}</span></small></div>
 <div class="c">نطاق 80%<b style="font-size:1.4em">{lower.iloc[-1]:,.1f} – {upper.iloc[-1]:,.1f}</b><small>يتسع مع زيادة التقلب</small></div></div>
-<div class="g"><div class="c">صحة الاتجاه<b>{stats["acc"]:.1%}</b><small>تخمين الأغلبية: {stats["major"]:.1%}</small></div>
+<div class="g" style="margin-top:14px"><div class="c">صحة الاتجاه<b>{stats["acc"]:.1%}</b><small>تخمين الأغلبية: {stats["major"]:.1%}</small></div>
 <div class="c">تحسن الخطأ عن "لا تغيير"<b>{stats["skill"]:+.1%}</b><small>الموجب أفضل</small></div>
 <div class="c">إصابة نطاق 80%<b>{stats["cover"]:.1%}</b><small>المطلوب قريب من 80%</small></div>
 <div class="c">النموذج المختار<b>{stats["model"]}</b><small>وزنه {stats["w"]:.0%} — اختبارات: {stats["n"]}</small></div></div>
-{hours}{days}<div class='c warn'>السعر المرجّح ثابت لأن مفيش اتجاه مثبت للمستقبل؛ المفيد هو المدى.</div></details>
-<div class="c"><h3>نطاق محتمل لتاريخ</h3><input type="date" id="d"><p id="r"></p>
-<small>مدى تقلب تاريخي حول السعر الحالي، وليس توقعاً للاتجاه.</small></div></main>
+<div class="c"><h3>الأرقام دي معناها إيه؟</h3>دي دقة تقدير السعر <strong>الحالي</strong> المتأخر نشره، في اختبار على الماضي. دقة توقع الساعة الجاية تشوفها في صفحة النتائج.</div>
+</section></main>
 <script>const q={json.dumps(q)},p={price},s=new Date("{gold.index[-1]:%Y-%m-%d}");
 d.onchange=()=>{{let e=new Date(d.value),n=0,c=new Date(s);while(c<e&&n<=252){{c.setUTCDate(c.getUTCDate()+1);if(c.getUTCDay()%6)n++}}
-r.textContent=(n<1||n>252)?"اختر تاريخاً مستقبلياً خلال سنة":"باحتمال تقريبي 80%: من "+(p*q[n-1][0]).toFixed(0)+" إلى "+(p*q[n-1][2]).toFixed(0)}};const dt=document.querySelector("details");try{{dt.open=localStorage.o=="1";dt.ontoggle=()=>localStorage.o=dt.open?"1":"0"}}catch(x){{}}
+r.textContent=(n<1||n>252)?"اختر تاريخاً مستقبلياً خلال سنة":"باحتمال تقريبي 80%: من "+(p*q[n-1][0]).toFixed(0)+" إلى "+(p*q[n-1][2]).toFixed(0)}};
+const secs=[...document.querySelectorAll("section")],links=[...document.querySelectorAll("nav a")];
+function show(){{let id=location.hash.slice(1);if(!document.getElementById("p-"+id))id="home";
+secs.forEach(x=>x.classList.toggle("on",x.id=="p-"+id));links.forEach(a=>a.classList.toggle("on",a.hash=="#"+id))}}
+addEventListener("hashchange",()=>{{document.documentElement.className="";show();scrollTo(0,0)}});show();
 try{{d.value=localStorage.d||"";if(d.value)d.onchange()}}catch(x){{}}
 d.addEventListener("change",()=>{{try{{localStorage.d=d.value}}catch(x){{}}}})</script><script>
 const ch=document.getElementById("ch"),P2=JSON.parse(ch.dataset.p),vl=document.getElementById("vl"),vd=document.getElementById("vd"),tip=document.getElementById("tip");
