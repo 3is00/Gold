@@ -144,6 +144,8 @@ def run():
     gold = px[GOLD].dropna()
     gold = gold.iloc[:-1]; px.loc[px.index > gold.index[-1], GOLD] = np.nan
     gap = int((px.index > gold.index[-1]).sum()); h = min(max(gap, 1), 6)
+    # وقت قفل الذهب تستمر أسواق مثل البيتكوين، فنقص البيانات بعد آخر سعر ذهب بنصف ساعة
+    px = px.loc[:gold.index[-1] + pd.Timedelta("30min")]
     X, y, ok = build(px, h)
     v = volatility(y.where(ok).fillna(0), h)
     stats, lo, hi = walk_forward(X[ok], y[ok], v[ok], h)
