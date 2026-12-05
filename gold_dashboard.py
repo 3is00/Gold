@@ -107,6 +107,7 @@ def svg(a, b, lo, hi):
             f'<circle class="pulse" cx="{ex:.1f}" cy="{ey:.1f}" r="6" fill="#fbbf24"/><circle cx="{ex:.1f}" cy="{ey:.1f}" r="5" fill="#fde68a"/><line id="vl" y1="14" y2="{H-36}" stroke="#fff8" opacity="0"/><circle id="vd" r="6" fill="#fff" opacity="0"/></svg>')
 
 LOG = pathlib.Path(__file__).with_name("forecast_log.json")
+RESULTS = LOG.with_name("results.csv")
 BAR = pd.Timedelta("5min"); HOUR = pd.Timedelta("1h")
 
 def track(gold, price_now, sig, tradable):
@@ -114,27 +115,42 @@ def track(gold, price_now, sig, tradable):
     now = pd.Timestamp.now(tz="UTC")
     log = json.loads(LOG.read_text()) if LOG.exists() else {}
     target = (now+pd.Timedelta("30min")).ceil("h"); mins = (target-now).total_seconds()/60
-    if tradable and target.isoformat() not in log:
+    # نسجل فقط والسوق شغال: آخر سعر ذهب عمره أقل من 40 دقيقة
+    if now-gold.index[-1] <= pd.Timedelta("40min") and target.isoformat() not in log:
         w = 1.2816*sig*mins**.5
-        log[target.isoformat()] = dict(pred=price_now, lo=price_now*np.exp(-w), hi=price_now*np.exp(w))
+        log[target.isoformat()] = dict(pred=price_now, lo=price_now*np.exp(-w), hi=price_now*np.exp(w),
+                                       naive=float(gold.iloc[-1]), made=now.isoformat(timespec="seconds"))
     for key, r in log.items():
         bar = pd.Timestamp(key)-BAR
         if "real" not in r and bar in gold.index: r["real"] = float(gold[bar])
-    LOG.write_text(json.dumps(log))
+    LOG.write_text(json.dumps(log, indent=1))
+    table = pd.DataFrame([{
+        "hour_cairo": f"{pd.Timestamp(k).tz_convert('Africa/Cairo'):%Y-%m-%d %H:%M}",
+        "recorded_utc": r.get("made"), "forecast": round(r["pred"], 2), "low": round(r["lo"], 2), "high": round(r["hi"], 2),
+        "no_change_guess": round(r["naive"], 2) if "naive" in r else None,
+        "actual": round(r["real"], 2) if "real" in r else None,
+        "error": round(r["pred"]-r["real"], 2) if "real" in r else None,
+        "inside_range": r["lo"] <= r["real"] <= r["hi"] if "real" in r else None} for k, r in sorted(log.items())],
+        columns=["hour_cairo","recorded_utc","forecast","low","high","no_change_guess","actual","error","inside_range"])
+    table.to_csv(RESULTS, index=False)
+    OUT.parent.mkdir(exist_ok=True)
+    table.to_csv(OUT.parent / "results.csv", index=False)
     done = [(pd.Timestamp(k), r) for k, r in sorted(log.items(), reverse=True) if "real" in r]
     if not done:
         return ("<div class='c'><h3>📋 التوقع مقابل الحقيقة</h3>لسه مفيش نتائج. سيب البرنامج شغال والسوق مفتوح، "
                 "وأول مقارنة هتظهر بعد ساعة إلى ساعتين.</div>")
     errs = [abs(r["pred"]-r["real"]) for _, r in done]
     hits = sum(r["lo"] <= r["real"] <= r["hi"] for _, r in done)
+    naive = np.mean([abs(r.get("naive", r["pred"])-r["real"]) for _, r in done])
     rows = ""
-    for t, r in done[:12]:
+    for t, r in done[:24]:
         e = r["pred"]-r["real"]; inside = r["lo"] <= r["real"] <= r["hi"]
         rows += (f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{r['pred']:,.1f}</td>"
                  f"<td>{r['real']:,.1f}</td><td>{abs(e):,.1f}$ {'أعلى' if e>0 else 'أقل'}</td>"
                  f"<td>{100*(1-abs(e)/r['real']):.2f}%</td><td>{'✅' if inside else '❌'}</td></tr>")
     return (f"<div class='c'><h3>📋 التوقع مقابل الحقيقة</h3>"
-            f"<p>متوسط الفرق: <strong>{np.mean(errs):,.1f}$</strong> — داخل المدى: <strong>{hits} من {len(done)}</strong></p>"
+            f"<p>متوسط الفرق: <strong>{np.mean(errs):,.1f}$</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{naive:,.1f}$</strong> — داخل المدى: <strong>{hits} من {len(done)}</strong></p>"
+            "<p><a href='results.csv' download style='color:#fde68a'>⬇️ نزّل كل النتائج المحفوظة</a></p>"
             "<div class='x'><table><tr><th>الساعة (القاهرة)</th><th>توقعنا</th><th>اللي حصل</th><th>الفرق (توقعنا)</th>"
             f"<th>القرب</th><th>داخل المدى؟</th></tr>{rows}</table></div>"
             "<small>التوقع مسجل قبل الساعة بنصف ساعة إلى ساعة ونصف. نسبة القرب بتطلع عالية دايماً لأن الذهب حركته صغيرة مقارنة بسعره، "
