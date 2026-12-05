@@ -140,6 +140,39 @@ def track(gold, price_now, sig, tradable):
             "<small>التوقع مسجل قبل الساعة بنصف ساعة إلى ساعة ونصف. نسبة القرب بتطلع عالية دايماً لأن الذهب حركته صغيرة مقارنة بسعره، "
             "فاحكم بالفرق بالدولار.</small></div>")
 
+def replay(px, gold, name, w):
+    """يعيد توقع آخر ساعات تداول حقيقية: النموذج يتدرب على ما قبلها، وكل توقع يرى ما كان متاحاً وقتها فقط"""
+    ends = gold.index + BAR
+    hours = [t for t in ends[ends.minute == 0] if t-BAR in gold.index][-12:]
+    if not hours: return ""
+    X, y, ok = build(px, 2)
+    train = ok & (X.index < hours[0]-2*HOUR)
+    model = MODELS[name](X[train], y[train])
+    rows = []
+    for t in hours:
+        made = t-HOUR; k1 = made-BAR; k0 = k1-2*BAR   # آخر سعر ذهب متاح متأخر حوالي 10 دقائق
+        if k1 not in X.index or k0 not in gold.index: continue
+        pred = float(gold[k0]*np.exp(w*model(X.loc[[k1]])[0]))
+        past = np.log(gold[:k0]).diff().dropna().iloc[-576:]
+        width = 1.2816*float(past.std()/np.sqrt(5))*60**.5
+        rows.append((t, pred, float(gold[t-BAR]), float(gold[k0]), width))
+    if not rows: return ""
+    err = np.mean([abs(p-r) for _, p, r, _, _ in rows])
+    naive = np.mean([abs(n-r) for _, _, r, n, _ in rows])
+    hits = sum(p*np.exp(-d) <= r <= p*np.exp(d) for _, p, r, _, d in rows)
+    body = "".join(
+        f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{p:,.1f}</td><td>{r:,.1f}</td>"
+        f"<td>{abs(p-r):,.1f}$ {'أعلى' if p>r else 'أقل'}</td><td>{100*(1-abs(p-r)/r):.2f}%</td>"
+        f"<td>{'✅' if p*np.exp(-d) <= r <= p*np.exp(d) else '❌'}</td></tr>" for t, p, r, _, d in reversed(rows))
+    print("replay", len(rows), "err", round(float(err), 2), "naive", round(float(naive), 2), "hits", int(hits))
+    return ("<div class='c'><h3>🔁 اختبار على آخر ساعات تداول حقيقية</h3>"
+            f"<p>متوسط فرق توقعنا: <strong>{err:,.1f}$</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{naive:,.1f}$</strong>"
+            f" — داخل المدى: <strong>{hits} من {len(rows)}</strong></p>"
+            "<div class='x'><table><tr><th>الساعة (القاهرة)</th><th>توقعنا</th><th>اللي حصل</th><th>الفرق (توقعنا)</th>"
+            f"<th>القرب</th><th>داخل المدى؟</th></tr>{body}</table></div>"
+            "<small>أسعار حقيقية، لكن التوقعات محسوبة الآن بأثر رجعي (كأننا قبل كل ساعة بساعة)، وليست مسجلة وقتها. "
+            "السجل الحي في الجدول المنفصل.</small></div>")
+
 def run():
     px, daily = real_data()
     gold = px[GOLD].dropna()
@@ -207,6 +240,7 @@ document.getElementById("hrange").textContent=soon?"غالباً (8 من 10) ه�
 tick();setInterval(tick,1000)}})();
 </script>"""
     record = track(gold, now, sig, not stale)
+    record += replay(px, gold, stats["model"], stats["w"])
     hero = f"<div class='c hero'><small>آخر تحديث للبيانات: {pd.Timestamp.now(tz='Africa/Cairo'):%d/%m %H:%M} بتوقيت القاهرة — تجربة تعليمية وليست نصيحة استثمارية</small><div id='htitle'>...</div><b id='hprice' class='gold'></b><div id='hrange'></div><div class='bar'><u id='prog'></u></div><small>الشريط بيتملي كل ما الساعة تقرّب</small></div>"
     tables = clock + hours + days + "<div class='c warn'>السعر المرجّح ثابت عمداً: لا يوجد اتجاه مثبت للمستقبل. المفيد هو المدى، وهو يتسع كلما بعدت المدة (احتمال تقريبي 80%).</div>"
     good = "ok" if useful else "warn"
