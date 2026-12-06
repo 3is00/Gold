@@ -23,6 +23,21 @@ def real_data():
     daily = yf.download(GOLD, period="10y", interval="1d", progress=False, auto_adjust=False)["Close"]
     return raw, daily.squeeze().dropna()
 
+def money(v):
+    """القيمة الأصلية بالدولار للأونصة، والمتصفح يحولها للوحدة المختارة"""
+    return f"<span data-u='{v:.4f}'>{v:,.1f}</span>"
+
+def egp_rate():
+    """سعر الدولار بالجنيه من Yahoo، ويرجع None لو غير متاح"""
+    try:
+        import yfinance as yf
+        c = yf.download("EGP=X", period="1mo", interval="1d", progress=False, auto_adjust=False)["Close"]
+        r = float(c.squeeze(axis=1).dropna().iloc[-1]) if getattr(c, "ndim", 1) == 2 else float(c.dropna().iloc[-1])
+        return r if 10 < r < 500 else None
+    except Exception as e:
+        print("تعذر جلب سعر الدولار:", repr(e))
+        return None
+
 def build(px, h):
     """الهدف: تغير الذهب خلال آخر h شمعة، والمدخلات: تغير باقي الأسواق في نفس الفترة"""
     lp = np.log(px.ffill(limit=3))
@@ -93,7 +108,7 @@ def svg(a, b, lo, hi):
     back = curve(lo.iloc[::-1])
     area = curve(b)+f" L{X(t1):.1f},{H-36} L{X(t0):.1f},{H-36}Z"
     band = curve(hi)+" L"+back[1:]+"Z"
-    grid = "".join(f'<line x1="62" x2="{W-18}" y1="{Y(y):.0f}" y2="{Y(y):.0f}" stroke="#ffffff14" stroke-dasharray="3 5"/><text x="4" y="{Y(y)+4:.0f}">{y:,.0f}</text>' for y in np.linspace(mn+pad, mx-pad, 4))
+    grid = "".join(f'<line x1="62" x2="{W-18}" y1="{Y(y):.0f}" y2="{Y(y):.0f}" stroke="#ffffff14" stroke-dasharray="3 5"/><text x="4" y="{Y(y)+4:.0f}" data-u="{y:.4f}">{y:,.0f}</text>' for y in np.linspace(mn+pad, mx-pad, 4))
     times = "".join(f'<text text-anchor="middle" x="{X(t):.0f}" y="{H-8}">{t.tz_convert("Africa/Cairo"):%H:%M}</text>' for t in (t0+(t1-t0)*k/4 for k in range(5)))
     times = times.replace('text-anchor="middle" x="62"', 'text-anchor="start" x="62"').replace(f'text-anchor="middle" x="{W-18}"', f'text-anchor="end" x="{W-18}"')
     ex, ey = X(t1), Y(b.iloc[-1])
@@ -145,16 +160,16 @@ def track(gold, price_now, sig, tradable):
     rows = ""
     for t, r in done[:24]:
         e = r["pred"]-r["real"]; inside = r["lo"] <= r["real"] <= r["hi"]
-        rows += (f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{r['pred']:,.1f}</td>"
-                 f"<td>{r['real']:,.1f}</td><td>{abs(e):,.1f}$ {'أعلى' if e>0 else 'أقل'}</td>"
+        rows += (f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{money(r['pred'])}</td>"
+                 f"<td>{money(r['real'])}</td><td>{money(abs(e))} {'أعلى' if e>0 else 'أقل'}</td>"
                  f"<td>{100*(1-abs(e)/r['real']):.2f}%</td><td>{'✅' if inside else '❌'}</td></tr>")
     return (f"<div class='c'><h3>📋 التوقع مقابل الحقيقة</h3>"
-            f"<p>متوسط الفرق: <strong>{np.mean(errs):,.1f}$</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{naive:,.1f}$</strong> — داخل المدى: <strong>{hits} من {len(done)}</strong></p>"
+            f"<p>متوسط الفرق: <strong>{money(np.mean(errs))}</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{money(naive)}</strong> — داخل المدى: <strong>{hits} من {len(done)}</strong></p>"
             "<p><a href='results.csv' download style='color:#fde68a'>⬇️ نزّل كل النتائج المحفوظة</a></p>"
             "<div class='x'><table><tr><th>الساعة (القاهرة)</th><th>توقعنا</th><th>اللي حصل</th><th>الفرق (توقعنا)</th>"
             f"<th>القرب</th><th>داخل المدى؟</th></tr>{rows}</table></div>"
             "<small>التوقع مسجل قبل الساعة بنصف ساعة إلى ساعة ونصف. نسبة القرب بتطلع عالية دايماً لأن الذهب حركته صغيرة مقارنة بسعره، "
-            "فاحكم بالفرق بالدولار.</small></div>")
+            "فاحكم بالفرق بالفلوس.</small></div>")
 
 def replay(px, gold, name, w):
     """يعيد توقع آخر ساعات تداول حقيقية: النموذج يتدرب على ما قبلها، وكل توقع يرى ما كان متاحاً وقتها فقط"""
@@ -177,12 +192,12 @@ def replay(px, gold, name, w):
     naive = np.mean([abs(n-r) for _, _, r, n, _ in rows])
     hits = sum(p*np.exp(-d) <= r <= p*np.exp(d) for _, p, r, _, d in rows)
     body = "".join(
-        f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{p:,.1f}</td><td>{r:,.1f}</td>"
-        f"<td>{abs(p-r):,.1f}$ {'أعلى' if p>r else 'أقل'}</td><td>{100*(1-abs(p-r)/r):.2f}%</td>"
+        f"<tr><td>{t.tz_convert('Africa/Cairo'):%d/%m %H:%M}</td><td class='gold'>{money(p)}</td><td>{money(r)}</td>"
+        f"<td>{money(abs(p-r))} {'أعلى' if p>r else 'أقل'}</td><td>{100*(1-abs(p-r)/r):.2f}%</td>"
         f"<td>{'✅' if p*np.exp(-d) <= r <= p*np.exp(d) else '❌'}</td></tr>" for t, p, r, _, d in reversed(rows))
     print("replay", len(rows), "err", round(float(err), 2), "naive", round(float(naive), 2), "hits", int(hits))
     return ("<div class='c'><h3>🔁 اختبار على آخر ساعات تداول حقيقية</h3>"
-            f"<p>متوسط فرق توقعنا: <strong>{err:,.1f}$</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{naive:,.1f}$</strong>"
+            f"<p>متوسط فرق توقعنا: <strong>{money(err)}</strong> — لو قلنا \"السعر مش هيتغير\": <strong>{money(naive)}</strong>"
             f" — داخل المدى: <strong>{hits} من {len(rows)}</strong></p>"
             "<div class='x'><table><tr><th>الساعة (القاهرة)</th><th>توقعنا</th><th>اللي حصل</th><th>الفرق (توقعنا)</th>"
             f"<th>القرب</th><th>داخل المدى؟</th></tr>{body}</table></div>"
@@ -221,8 +236,8 @@ def run():
         lg = np.log(np.asarray(series, float)); rows = ""
         for label, k in steps:
             m = lg[k:]-lg[:-k]; a, mid, b = np.quantile(m, [.1, .5, .9])
-            rows += (f"<tr><td>{label}</td><td class='gold'>{now:,.0f}</td>"
-                     f"<td>{now*np.exp(a-mid):,.0f}</td><td>{now*np.exp(b-mid):,.0f}</td></tr>")
+            rows += (f"<tr><td>{label}</td><td class='gold'>{money(now)}</td>"
+                     f"<td>{money(now*np.exp(a-mid))}</td><td>{money(now*np.exp(b-mid))}</td></tr>")
         return (f"<div class='c'><h3>{title}</h3><table><tr><th>بعد</th><th>السعر المرجّح</th>"
                 f"<th>أدنى محتمل</th><th>أعلى محتمل</th></tr>{rows}</table></div>")
     # كل ساعة تداول = 12 شمعة من فئة 5 دقائق
@@ -244,15 +259,15 @@ function tick(){{const n=Date.now();let rows="",t=(Math.floor(n/36e5)+1)*36e5;
 document.getElementById("clk").textContent="الآن: "+f(n,{{weekday:"long",hour:"numeric",minute:"2-digit",second:"2-digit"}})+(open(n)?" — السوق مفتوح":" — السوق مغلق");
 for(let i=0;i<6;i++,t+=36e5){{let m=0;for(let u=n;u<t;u+=6e4)if(open(u))m+=Math.min(1,(t-u)/6e4);
 const w=1.2816*S*Math.sqrt(m),sec=Math.floor((t-n)/1000),left=Math.floor(sec/3600)+":"+String(Math.floor(sec/60)%60).padStart(2,"0")+":"+String(sec%60).padStart(2,"0");
-const lo=(P*Math.exp(-w)).toFixed(0),hi=(P*Math.exp(w)).toFixed(0),W=Math.min(100,w/(1.2816*S*Math.sqrt(360))*100);
-rows+=`<div class="h ${{open(t-1)?"":"off"}}"><span>${{f(t,{{hour:"numeric",minute:"2-digit"}})}}</span>`+(open(t-1)?`<strong>${{P.toFixed(1)}}</strong><small>من ${{lo}} إلى ${{hi}}</small><i><u style="width:${{W}}%"></u></i>`:`<strong>😴</strong><small>السوق مغلق</small>`)+`<small dir="ltr">⏳ ${{left}}</small></div>`}}
+const lo=m_(P*Math.exp(-w)),hi=m_(P*Math.exp(w)),W=Math.min(100,w/(1.2816*S*Math.sqrt(360))*100);
+rows+=`<div class="h ${{open(t-1)?"":"off"}}"><span>${{f(t,{{hour:"numeric",minute:"2-digit"}})}}</span>`+(open(t-1)?`<strong>${{m_(P)}}</strong><small>من ${{lo}} إلى ${{hi}}</small><i><u style="width:${{W}}%"></u></i>`:`<strong>😴</strong><small>السوق مغلق</small>`)+`<small dir="ltr">⏳ ${{left}}</small></div>`}}
 document.getElementById("live").innerHTML=rows;
 let x=(Math.floor(n/36e5)+1)*36e5,k=0;while(!open(x-1)&&k++<100)x+=36e5;
 const soon=x-n<=12*36e5&&open(n);let m=0;for(let u=n;u<x;u+=6e4)if(open(u))m+=Math.min(1,(x-u)/6e4);const w=1.2816*S*Math.sqrt(m);
-document.getElementById("htitle").textContent=soon?"🎯 توقعنا لسعر الأونصة الساعة "+f(x,{{hour:"numeric",minute:"2-digit"}}):"😴 السوق مقفول دلوقتي — آخر تقدير للسعر";
+document.getElementById("htitle").textContent=soon?"🎯 توقعنا لسعر "+UNAME+" الساعة "+f(x,{{hour:"numeric",minute:"2-digit"}}):"😴 السوق مقفول دلوقتي — آخر تقدير للسعر";
 document.getElementById("prog").style.width=(soon?(n%36e5)/36e4:0)+"%";
-document.getElementById("hprice").textContent=P.toFixed(1)+" $";
-document.getElementById("hrange").textContent=soon?"غالباً (8 من 10) هيكون بين "+(P*Math.exp(-w)).toFixed(1)+" و "+(P*Math.exp(w)).toFixed(1):"التوقعات بالساعة ترجع مع فتح السوق"}}
+document.getElementById("hprice").textContent=m_(P)+" "+USIGN;
+document.getElementById("hrange").textContent=soon?"غالباً (8 من 10) هيكون بين "+m_(P*Math.exp(-w))+" و "+m_(P*Math.exp(w)):"التوقعات بالساعة ترجع مع فتح السوق"}}
 tick();setInterval(tick,1000)}})();
 </script>"""
     record = track(gold, now, sig, not stale)
@@ -260,6 +275,11 @@ tick();setInterval(tick,1000)}})();
     hero = f"<div class='c hero'><small>آخر تحديث للبيانات: {pd.Timestamp.now(tz='Africa/Cairo'):%d/%m %H:%M} بتوقيت القاهرة — تجربة تعليمية وليست نصيحة استثمارية</small><div id='htitle'>...</div><b id='hprice' class='gold'></b><div id='hrange'></div><div class='bar'><u id='prog'></u></div><small>الشريط بيتملي كل ما الساعة تقرّب</small></div>"
     tables = clock + hours + days + "<div class='c warn'>السعر المرجّح ثابت عمداً: لا يوجد اتجاه مثبت للمستقبل. المفيد هو المدى، وهو يتسع كلما بعدت المدة (احتمال تقريبي 80%).</div>"
     good = "ok" if useful else "warn"
+    rate = egp_rate()
+    units = ("<div class='units'><button data-unit='21'>جرام 21</button><button data-unit='24'>جرام 24</button>"
+             "<button data-unit='18'>جرام 18</button><button data-unit='oz'>أونصة $</button></div>"
+             f"<p class='note'>الدولار = {rate:,.2f} جنيه (Yahoo). سعر محسوب من العالمي، بدون مصنعية أو دمغة، وسعر الصاغة قد يختلف. "
+             "النتائج القديمة محولة بسعر الدولار الحالي.</p>") if rate else "<p class='note'>سعر الدولار غير متاح الآن، فالأسعار بالدولار للأونصة.</p>"
     html = f"""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة الذهب</title>
 <style>
@@ -294,8 +314,15 @@ main{{transition:opacity .5s}}.c:hover{{transform:none!important}}
 @media(max-width:600px){{body{{padding:12px}}.x table{{font-size:.82em}}.x td:nth-child(5),.x th:nth-child(5){{display:none}}#ch text{{font-size:22px}}}}
 .seen *{{animation-duration:0s!important;animation-delay:0s!important}}.seen .pulse{{animation-duration:1.6s!important}}
 @media(prefers-reduced-motion:reduce){{*{{animation:none!important;transition:none!important}}}}
-</style><script>try{{if(sessionStorage.s)document.documentElement.className="seen";sessionStorage.s=1}}catch(x){{}}</script><main><h1>✨ لوحة الذهب</h1>
+.units{{display:flex;gap:6px;margin:12px 0 0}}.units button{{flex:1;font:inherit;color:#e2e8f0;padding:9px 4px;border-radius:14px;border:1px solid #ffffff2e;background:#ffffff12;cursor:pointer;transition:background .3s}}
+.units button.on{{background:#fde68a;color:#241246;font-weight:800}}.note{{font-size:.75em;color:#cbd5e1;margin:8px 4px}}
+</style><script>const RATE={rate or 0};let UNIT="21";try{{UNIT=localStorage.unit||"21"}}catch(e){{}}
+if(!RATE||!["21","24","18","oz"].includes(UNIT))UNIT=RATE?"21":"oz";
+const FACTOR=UNIT=="oz"?1:RATE/31.1034768*(+UNIT/24),USIGN=UNIT=="oz"?"$":"جنيه",UNAME=UNIT=="oz"?"الأونصة":"جرام عيار "+UNIT;
+function m_(v){{const x=v*FACTOR,d=Math.abs(x)>=1000?0:1;return x.toLocaleString("en-US",{{minimumFractionDigits:d,maximumFractionDigits:d}})}}
+</script><script>try{{if(sessionStorage.s)document.documentElement.className="seen";sessionStorage.s=1}}catch(x){{}}</script><main><h1>✨ لوحة الذهب</h1>
 <nav><a href="#home"><span>🏠</span>الرئيسية</a><a href="#next"><span>⏰</span>التوقعات</a><a href="#results"><span>📋</span>النتائج</a><a href="#accuracy"><span>🎯</span>الدقة</a></nav>
+{units}
 <section id="p-home">
 {hero}
 <div class="c {good}">{verdict}</div>
@@ -310,9 +337,9 @@ main{{transition:opacity .5s}}.c:hover{{transform:none!important}}
 {record}
 </section>
 <section id="p-accuracy">
-<div class="g"><div class="c">آخر سعر منشور<b>{price:,.1f}</b><small dir="ltr">{gold.index[-1]:%Y-%m-%d %H:%M} UTC</small></div>
-<div class="c">التقدير الآن<b class="gold">{est.iloc[-1]:,.1f}</b><small>الفرق: <span dir="ltr">{diff:+.1f}</span></small></div>
-<div class="c">نطاق 80%<b style="font-size:1.4em">{lower.iloc[-1]:,.1f} – {upper.iloc[-1]:,.1f}</b><small>يتسع مع زيادة التقلب</small></div></div>
+<div class="g"><div class="c">آخر سعر منشور<b>{money(price)}</b><small dir="ltr">{gold.index[-1]:%Y-%m-%d %H:%M} UTC</small></div>
+<div class="c">التقدير الآن<b class="gold">{money(est.iloc[-1])}</b><small>الفرق: <span dir="ltr">{money(diff)}</span></small></div>
+<div class="c">نطاق 80%<b style="font-size:1.4em">{money(lower.iloc[-1])} – {money(upper.iloc[-1])}</b><small>يتسع مع زيادة التقلب</small></div></div>
 <div class="g" style="margin-top:14px"><div class="c">صحة الاتجاه<b>{stats["acc"]:.1%}</b><small>تخمين الأغلبية: {stats["major"]:.1%}</small></div>
 <div class="c">تحسن الخطأ عن "لا تغيير"<b>{stats["skill"]:+.1%}</b><small>الموجب أفضل</small></div>
 <div class="c">إصابة نطاق 80%<b>{stats["cover"]:.1%}</b><small>المطلوب قريب من 80%</small></div>
@@ -321,7 +348,7 @@ main{{transition:opacity .5s}}.c:hover{{transform:none!important}}
 </section></main>
 <script>const q={json.dumps(q)},p={price},s=new Date("{gold.index[-1]:%Y-%m-%d}");
 d.onchange=()=>{{let e=new Date(d.value),n=0,c=new Date(s);while(c<e&&n<=252){{c.setUTCDate(c.getUTCDate()+1);if(c.getUTCDay()%6)n++}}
-r.textContent=(n<1||n>252)?"اختر تاريخاً مستقبلياً خلال سنة":"باحتمال تقريبي 80%: من "+(p*q[n-1][0]).toFixed(0)+" إلى "+(p*q[n-1][2]).toFixed(0)}};
+r.textContent=(n<1||n>252)?"اختر تاريخاً مستقبلياً خلال سنة":"باحتمال تقريبي 80%: من "+m_(p*q[n-1][0])+" إلى "+m_(p*q[n-1][2])+" "+USIGN}};
 const secs=[...document.querySelectorAll("section")],links=[...document.querySelectorAll("nav a")];
 function show(){{let id=location.hash.slice(1);if(!document.getElementById("p-"+id))id="home";
 secs.forEach(x=>x.classList.toggle("on",x.id=="p-"+id));links.forEach(a=>a.classList.toggle("on",a.hash=="#"+id))}}
@@ -331,7 +358,9 @@ d.addEventListener("change",()=>{{try{{localStorage.d=d.value}}catch(x){{}}}})</
 const ch=document.getElementById("ch"),P2=JSON.parse(ch.dataset.p),vl=document.getElementById("vl"),vd=document.getElementById("vd"),tip=document.getElementById("tip");
 ch.onpointermove=ch.onpointerdown=e=>{{const r=ch.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*900;
 const q=P2.reduce((a,c)=>Math.abs(c[0]-x)<Math.abs(a[0]-x)?c:a);vl.setAttribute("x1",q[0]);vl.setAttribute("x2",q[0]);vd.setAttribute("cx",q[0]);vd.setAttribute("cy",q[1]);vl.style.opacity=vd.style.opacity=1;
-tip.textContent="الساعة "+q[2]+" — تقديرنا "+q[3]+(q[4]===null?" — السعر لسه مانزلش":" — المنشور "+q[4])}};
+tip.textContent="الساعة "+q[2]+" — تقديرنا "+m_(q[3])+(q[4]===null?" — السعر لسه مانزلش":" — المنشور "+m_(q[4]))}};
+document.querySelectorAll("[data-u]").forEach(x=>x.textContent=m_(+x.dataset.u));
+document.querySelectorAll("[data-unit]").forEach(x=>{{x.classList.toggle("on",x.dataset.unit==UNIT);x.onclick=()=>{{try{{localStorage.unit=x.dataset.unit}}catch(e){{}}location.reload()}}}});
 setTimeout(()=>{{document.querySelector("main").style.opacity=.35;setTimeout(()=>location.reload(),500)}},60000);
 </script></html>"""
     OUT.parent.mkdir(exist_ok=True)
