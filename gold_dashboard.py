@@ -38,6 +38,32 @@ def egp_rate():
         print("تعذر جلب سعر الدولار:", repr(e))
         return None
 
+SOURCES = [  # (الاسم، الرابط، نمط عيار 21)
+    ("goldpricedata.com", "https://www.goldpricedata.com/en/gold-rates/egypt",
+     r"([\d,]{4,7}\.\d{2})\s*(?:<[^>]*>\s*)*Egyptian Pound\s*/\s*Gram\s*21K"),
+    ("gold21price.com", "https://gold21price.com/en/gold-prices-egypt/",
+     r"Karat 21[^0-9]{0,120}?([\d,]{4,7}\.\d{2})\s*(?:<[^>]*>\s*)*EGP"),
+]
+
+def local_price(intl_g21):
+    """سعر جرام عيار 21 الفعلي في مصر من مواقع أسعار الصاغة. نرفض أي رقم يبعد أكثر من 12% عن الحساب العالمي"""
+    import re, urllib.request, statistics
+    got = []
+    for name, url, pat in SOURCES:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/124 Safari/537.36",
+                                                       "Accept-Language": "en"})
+            html = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "ignore")
+            m = re.search(pat, html, re.S)
+            v = float(m.group(1).replace(",", "")) if m else None
+            ok = v is not None and (not intl_g21 or abs(v/intl_g21-1) < .12)
+            print("مصدر السعر المحلي", name, v, "مقبول" if ok else "مرفوض")
+            if ok: got.append((name, v))
+        except Exception as e:
+            print("تعذر", name, repr(e)[:120])
+    if not got: return None
+    return dict(g21=statistics.median(v for _, v in got), sources=[n for n, _ in got])
+
 def build(px, h):
     """الهدف: تغير الذهب خلال آخر h شمعة، والمدخلات: تغير باقي الأسواق في نفس الفترة"""
     lp = np.log(px.ffill(limit=3))
@@ -276,10 +302,23 @@ tick();setInterval(tick,1000)}})();
     tables = clock + hours + days + "<div class='c warn'>السعر المرجّح ثابت عمداً: لا يوجد اتجاه مثبت للمستقبل. المفيد هو المدى، وهو يتسع كلما بعدت المدة (احتمال تقريبي 80%).</div>"
     good = "ok" if useful else "warn"
     rate = egp_rate()
+    intl21 = now/31.1034768*.875*rate if rate else None
+    loc = local_price(intl21)
+    if loc:   # سعر الدولار الضمني: يجعل عيار 21 المحسوب = سعر الصاغة الفعلي، فتتحرك كل الأرقام معه
+        rate_used = loc["g21"]/(.875*now/31.1034768)
+        stamp = pd.Timestamp.now(tz="Africa/Cairo")
+        info = (f"<p class='note'>✅ سعر حقيقي: عيار 21 = <strong>{loc['g21']:,.0f} جنيه</strong> حسب {' + '.join(loc['sources'])} "
+                f"(جُلب {stamp:%d/%m %H:%M} القاهرة). باقي الأعيرة والتوقعات محسوبة بنفس نسبة السوق المصري إلى العالمي، "
+                f"وتتحرك مع الذهب العالمي. سعر محل الصاغة قد يختلف بالمصنعية.</p>")
+    elif rate:
+        rate_used = rate
+        info = (f"<p class='note'>⚠️ تعذر جلب سعر الصاغة الفعلي، فالسعر محسوب من العالمي وسعر الدولار {rate:,.2f} (Yahoo)، "
+                "وقد يقل أو يزيد عن السوق المصري.</p>")
+    else:
+        rate_used = None; info = "<p class='note'>سعر الدولار والسعر المحلي غير متاحين الآن، فالأسعار بالدولار للأونصة.</p>"
+    rate = rate_used
     units = ("<div class='units'><button data-unit='21'>جرام 21</button><button data-unit='24'>جرام 24</button>"
-             "<button data-unit='18'>جرام 18</button><button data-unit='oz'>أونصة $</button></div>"
-             f"<p class='note'>الدولار = {rate:,.2f} جنيه (Yahoo). سعر محسوب من العالمي، بدون مصنعية أو دمغة، وسعر الصاغة قد يختلف. "
-             "النتائج القديمة محولة بسعر الدولار الحالي.</p>") if rate else "<p class='note'>سعر الدولار غير متاح الآن، فالأسعار بالدولار للأونصة.</p>"
+             "<button data-unit='18'>جرام 18</button><button data-unit='oz'>أونصة $</button></div>" + info)
     html = f"""<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;800&display=swap" rel="stylesheet">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>لوحة الذهب</title>
 <style>
